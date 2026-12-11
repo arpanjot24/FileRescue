@@ -49,7 +49,7 @@ final class Shell {
             try (BufferedReader r = new BufferedReader(new InputStreamReader(p.getInputStream(), "UTF-8"))) {
                 String line;
                 while ((line = r.readLine()) != null) {
-                    String[] parts = line.split("\|", 3);
+                    String[] parts = line.split("[|]", 3);
                     if (parts.length == 3) out.add(parts);
                 }
             }
