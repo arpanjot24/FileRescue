@@ -15,7 +15,31 @@ import java.util.Locale;
 
 /** File types and copying into the folder you chose: <folder>/<App>/<Type>/<file>. */
 final class Saver {
-    static final String PDF = "PDFs", VIDEO = "Videos", AUDIO = "Audio", IMAGE = "Images", DOC = "Documents";
+    static final String PDF = "PDFs", VIDEO = "Videos", AUDIO = "Audio", IMAGE = "Images", DOC = "Documents", OTHER = "Other";
+
+    /**
+     * Guesses a file's real type from its first bytes, for apps that save downloads without an extension.
+     * Returns an extension like "pdf", or null if unknown (often an encrypted file).
+     */
+    static String sniff(InputStream in) {
+        byte[] b = new byte[12];
+        int n = 0;
+        try (InputStream s = in) {
+            int r;
+            while (n < b.length && (r = s.read(b, n, b.length - n)) > 0) n += r;
+        } catch (Exception e) {
+            return null;
+        }
+        if (n >= 4 && b[0] == '%' && b[1] == 'P' && b[2] == 'D' && b[3] == 'F') return "pdf";
+        if (n >= 8 && b[4] == 'f' && b[5] == 't' && b[6] == 'y' && b[7] == 'p') return "mp4";
+        if (n >= 4 && (b[0] & 0xff) == 0x1A && (b[1] & 0xff) == 0x45 && (b[2] & 0xff) == 0xDF && (b[3] & 0xff) == 0xA3) return "mkv";
+        if (n >= 3 && b[0] == 'I' && b[1] == 'D' && b[2] == '3') return "mp3";
+        if (n >= 4 && b[0] == 'O' && b[1] == 'g' && b[2] == 'g' && b[3] == 'S') return "ogg";
+        if (n >= 3 && (b[0] & 0xff) == 0xFF && (b[1] & 0xff) == 0xD8 && (b[2] & 0xff) == 0xFF) return "jpg";
+        if (n >= 4 && (b[0] & 0xff) == 0x89 && b[1] == 'P' && b[2] == 'N' && b[3] == 'G') return "png";
+        if (n >= 4 && b[0] == 'P' && b[1] == 'K' && b[2] == 3 && b[3] == 4) return "zip";
+        return null;
+    }
 
     private static final List<String> VIDEOS = Arrays.asList("mp4", "mkv", "avi", "mov", "webm", "3gp", "m4v", "ts", "flv", "wmv");
     private static final List<String> AUDIOS = Arrays.asList("mp3", "m4a", "ogg", "opus", "wav", "flac", "aac");

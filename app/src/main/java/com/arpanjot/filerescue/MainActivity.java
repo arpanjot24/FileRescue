@@ -66,6 +66,10 @@ import rikka.shizuku.Shizuku;
 
 public class MainActivity extends AppCompatActivity {
     static final String PREFS = "fr";
+    private static final String ALL = "ALL";
+
+    /** Opens a found file for reading, wherever it lives. */
+    interface Opener { InputStream open() throws Exception; }
     private static final int REQ_DEST = 1, REQ_UNLOCK = 2, REQ_CUSTOM = 3;
 
     /** One file found inside the chosen app. */
@@ -75,7 +79,9 @@ public class MainActivity extends AppCompatActivity {
         final File file;   // set when readable as a normal file
         final Uri uri;     // set when reached through an unlocked folder
         String shellPath;  // set when reached through Shizuku
-        String saveName;   // set when you renamed it
+        String saveName;   // set when you renamed it (or the type was detected)
+        String autoName;   // name with the detected extension added
+        String hint;       // extra line shown under the file
         boolean checked;
 
         Item(String name, String type, String meta, String app, long size, long modified, File file, Uri uri) {
@@ -101,6 +107,7 @@ public class MainActivity extends AppCompatActivity {
     private final FileAdapter adapter = new FileAdapter();
     private String note = "";
     private boolean busy, scanned, askedShizuku;
+    private volatile int checkedCount;
 
     private TextView tvApp, tvDest, tvStatus, tvEmpty;
     private View emptyView;
@@ -108,7 +115,7 @@ public class MainActivity extends AppCompatActivity {
     private ExtendedFloatingActionButton fab;
     private LinearProgressIndicator progressScan, progressSave;
     private TextInputEditText etSearch;
-    private Chip chipPdf, chipVideo, chipAudio, chipImage, chipDoc;
+    private Chip chipPdf, chipVideo, chipAudio, chipImage, chipDoc, chipAll;
 
     private final Shizuku.OnRequestPermissionResultListener shizukuListener = (code, result) ->
         runOnUiThread(() -> {
@@ -150,6 +157,7 @@ public class MainActivity extends AppCompatActivity {
         chipAudio = findViewById(R.id.chipAudio);
         chipImage = findViewById(R.id.chipImage);
         chipDoc = findViewById(R.id.chipDoc);
+        chipAll = findViewById(R.id.chipAll);
 
         RecyclerView list = findViewById(R.id.list);
         list.setLayoutManager(new LinearLayoutManager(this));
@@ -172,7 +180,7 @@ public class MainActivity extends AppCompatActivity {
             public void afterTextChanged(Editable s) { refreshList(); }
         });
         View.OnClickListener rescan = v -> { if (source != null) scan(); };
-        for (Chip c : new Chip[]{chipPdf, chipVideo, chipAudio, chipImage, chipDoc}) c.setOnClickListener(rescan);
+        for (Chip c : new Chip[]{chipPdf, chipVideo, chipAudio, chipImage, chipDoc, chipAll}) c.setOnClickListener(rescan);
 
         refreshList();
         Updater.check(this, false);
@@ -422,6 +430,7 @@ public class MainActivity extends AppCompatActivity {
         if (chipAudio.isChecked()) t.add(Saver.AUDIO);
         if (chipImage.isChecked()) t.add(Saver.IMAGE);
         if (chipDoc.isChecked()) t.add(Saver.DOC);
+        if (chipAll.isChecked()) t.add(ALL);
         return t;
     }
 
@@ -445,6 +454,7 @@ public class MainActivity extends AppCompatActivity {
         Set<String> types = selectedTypes();
         if (types.isEmpty()) { Toast.makeText(this, "Pick at least one file type", Toast.LENGTH_SHORT).show(); return; }
         busy = true;
+        checkedCount = 0;
         final Source s = source;
         progressScan.setVisibility(View.VISIBLE);
         tvStatus.setText("Scanning " + s.name + "…");
@@ -478,6 +488,10 @@ public class MainActivity extends AppCompatActivity {
                 items.clear();
                 items.addAll(found);
                 note = bl ? "\nSome files are in a hidden folder — tap \"Unlock hidden\"." : "";
+                if (!bl && checkedCount == 0 && s.pkg != null)
+                    note = "\nNo files were readable in this app's folders. It may keep downloads in private storage that only a rooted phone can open.";
+                else if (!bl && found.isEmpty() && !types.contains(ALL))
+                    note = "\nTry the \"All files\" chip: some apps save files without .pdf/.mp4 at the end.";
                 btnUnlock.setText(bl ? "Unlock hidden" : "Hidden folder");
                 refreshList();
                 // Shizuku is on but not yet allowed for us: ask once, then the scan reruns by itself.
@@ -494,7 +508,8 @@ public class MainActivity extends AppCompatActivity {
         if (files == null || depth > 15) return;
         for (File f : files) {
             if (f.isDirectory()) walk(f, app, types, out, seen, depth + 1);
-            else add(f.getName(), f.length(), f.lastModified(), dir.getName(), f, null, app, types, out, seen);
+            else add(f.getName(), f.length(), f.lastModified(), dir.getName(), f, null, app, types, out, seen,
+                () -> new FileInputStream(f));
         }
     }
 
@@ -503,7 +518,8 @@ public class MainActivity extends AppCompatActivity {
         for (DocumentFile f : dir.listFiles()) {
             if (f.isDirectory()) walkDoc(f, app, types, out, seen, depth + 1);
             else if (f.getName() != null)
-                add(f.getName(), f.length(), f.lastModified(), dir.getName(), null, f.getUri(), app, types, out, seen);
+                add(f.getName(), f.length(), f.lastModified(), dir.getName(), null, f.getUri(), app, types, out, seen,
+                    () -> getContentResolver().openInputStream(f.getUri()));
         }
     }
 
@@ -511,22 +527,46 @@ public class MainActivity extends AppCompatActivity {
         for (String[] f : Shell.listFiles(dir)) {
             try {
                 File path = new File(f[2]);
+                final String full = f[2];
                 Item it = add(path.getName(), Long.parseLong(f[0]), Long.parseLong(f[1]) * 1000,
-                    path.getParentFile() == null ? "" : path.getParentFile().getName(), null, null, app, types, out, seen);
+                    path.getParentFile() == null ? "" : path.getParentFile().getName(), null, null, app, types, out, seen,
+                    () -> Shell.open(full));
                 if (it != null) it.shellPath = f[2];
             } catch (NumberFormatException ignored) { }
         }
     }
 
     private Item add(String name, long size, long modified, String folder, File file, Uri uri,
-                     String app, Set<String> types, List<Item> out, Set<String> seen) {
+                     String app, Set<String> types, List<Item> out, Set<String> seen, Opener opener) {
+        checkedCount++;
+        if (size <= 0) return null;
+        boolean all = types.contains(ALL);
         String type = Saver.typeOf(name);
-        if (type == null || !types.contains(type) || size <= 0) return null;
+        String fixed = null, hint = null;
+        if (type == null) {
+            // No known extension: with "All files" on, look inside the file to find out what it is.
+            if (!all || size < 10 * 1024) return null;
+            String e = null;
+            try { e = Saver.sniff(opener.open()); } catch (Exception ignored) { }
+            if (e != null) {
+                fixed = name + "." + e;
+                type = Saver.typeOf(fixed);
+                hint = "No extension · detected as " + e.toUpperCase(Locale.ROOT) + " from its contents";
+            } else {
+                type = Saver.OTHER;
+                hint = "Unknown type · may be encrypted by the app";
+            }
+        } else if (!all && !types.contains(type)) {
+            return null;
+        }
         if (!seen.add(name + "|" + size)) return null;   // same file found in two places
         String meta = Formatter.formatShortFileSize(this, size) + "  ·  "
             + DateUtils.formatDateTime(this, modified, DateUtils.FORMAT_SHOW_DATE | DateUtils.FORMAT_ABBREV_MONTH)
             + "  ·  " + folder;
         Item it = new Item(name, type, meta, app, size, modified, file, uri);
+        it.saveName = fixed;
+        it.autoName = fixed;
+        it.hint = hint;
         out.add(it);
         return it;
     }
@@ -552,7 +592,7 @@ public class MainActivity extends AppCompatActivity {
         int sel = 0;
         for (Item it : items) if (it.checked) sel++;
         if (scanned) {
-            tvStatus.setText("Found " + items.size() + " files"
+            tvStatus.setText("Found " + items.size() + " of " + checkedCount + " files checked"
                 + (shown.size() != items.size() ? " · " + shown.size() + " match" : "")
                 + (sel > 0 ? " · " + sel + " selected" : " · tap to select, hold to open") + note);
         } else {
@@ -585,6 +625,7 @@ public class MainActivity extends AppCompatActivity {
             case Saver.VIDEO: return "VIDEO";
             case Saver.AUDIO: return "AUDIO";
             case Saver.IMAGE: return "IMG";
+            case Saver.OTHER: return "?";
             default: return "DOC";
         }
     }
@@ -595,6 +636,7 @@ public class MainActivity extends AppCompatActivity {
             case Saver.VIDEO: return 0xFF8E24AA;
             case Saver.AUDIO: return 0xFFF57C00;
             case Saver.IMAGE: return 0xFF43A047;
+            case Saver.OTHER: return 0xFF757575;
             default: return 0xFF1E88E5;
         }
     }
@@ -645,9 +687,10 @@ public class MainActivity extends AppCompatActivity {
             Item it = shown.get(pos);
             h.name.setText(it.displayName());
             h.meta.setText(it.meta);
-            if (it.saveName != null) {
+            String extra = it.saveName != null && !it.saveName.equals(it.autoName) ? "Renamed · was " + it.name : it.hint;
+            if (extra != null) {
                 h.renamed.setVisibility(View.VISIBLE);
-                h.renamed.setText("Renamed · was " + it.name);
+                h.renamed.setText(extra);
             } else {
                 h.renamed.setVisibility(View.GONE);
             }
@@ -681,9 +724,9 @@ public class MainActivity extends AppCompatActivity {
 
     private void openItem(Item it) {
         if (it.file != null) {
-            launchViewer(FileProvider.getUriForFile(this, getPackageName() + ".files", it.file), it.name);
+            launchViewer(FileProvider.getUriForFile(this, getPackageName() + ".files", it.file), it.displayName());
         } else if (it.shellPath == null) {
-            launchViewer(it.uri, it.name);
+            launchViewer(it.uri, it.displayName());
         } else {
             // Shizuku files can't be handed to other apps directly, so copy a preview into our cache first.
             Toast.makeText(this, "Preparing preview…", Toast.LENGTH_SHORT).show();
@@ -693,14 +736,14 @@ public class MainActivity extends AppCompatActivity {
                     File[] old = dir.listFiles();
                     if (old != null) for (File f : old) f.delete();
                     dir.mkdirs();
-                    File copy = new File(dir, it.name);
+                    File copy = new File(dir, it.displayName());
                     try (InputStream in = Shell.open(it.shellPath); OutputStream out = new FileOutputStream(copy)) {
                         byte[] buf = new byte[64 * 1024];
                         int n;
                         while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
                     }
                     Uri u = FileProvider.getUriForFile(this, getPackageName() + ".files", copy);
-                    runOnUiThread(() -> launchViewer(u, it.name));
+                    runOnUiThread(() -> launchViewer(u, it.displayName()));
                 } catch (Exception e) {
                     runOnUiThread(() -> Toast.makeText(this, "Couldn't open: " + e.getMessage(), Toast.LENGTH_LONG).show());
                 }
@@ -734,13 +777,13 @@ public class MainActivity extends AppCompatActivity {
             .setTitle("Rename before saving")
             .setView(v)
             .setPositiveButton("OK", (d, w) -> {
-                String n = Saver.cleanName(et.getText() == null ? "" : et.getText().toString(), it.name);
+                String n = Saver.cleanName(et.getText() == null ? "" : et.getText().toString(), cur);
                 if (n == null) return;
                 it.saveName = n.equals(it.name) ? null : n;
                 it.checked = true;
                 refreshList();
             })
-            .setNeutralButton("Original name", (d, w) -> { it.saveName = null; refreshList(); })
+            .setNeutralButton("Original name", (d, w) -> { it.saveName = it.autoName; refreshList(); })
             .setNegativeButton("Cancel", null)
             .create();
         if (dlg.getWindow() != null)
