@@ -27,6 +27,8 @@ import android.widget.Toast;
 
 import androidx.documentfile.provider.DocumentFile;
 
+import rikka.shizuku.Shizuku;
+
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.InputStream;
@@ -47,6 +49,7 @@ public class MainActivity extends Activity {
         final long size, modified;
         final File file;   // set when readable as a normal file
         final Uri uri;     // set when reached through an unlocked folder
+        String shellPath;  // set when reached through Shizuku
         boolean checked;
 
         Item(String name, String type, String label, String app, long size, long modified, File file, Uri uri) {
@@ -67,10 +70,23 @@ public class MainActivity extends Activity {
     private Button btnPerm, btnUnlock;
     private EditText etSearch;
     private CheckBox cbPdf, cbVideo, cbAudio, cbImage, cbDoc;
+    private boolean askedShizuku;
+
+    private final Shizuku.OnRequestPermissionResultListener shizukuListener = (code, result) ->
+        runOnUiThread(() -> {
+            if (result == PackageManager.PERMISSION_GRANTED) scan();
+        });
+
+    @Override
+    protected void onDestroy() {
+        Shizuku.removeRequestPermissionResultListener(shizukuListener);
+        super.onDestroy();
+    }
 
     @Override
     protected void onCreate(Bundle b) {
         super.onCreate(b);
+        Shizuku.addRequestPermissionResultListener(shizukuListener);
         setContentView(R.layout.activity_main);
         setTitle("File Rescue  v" + BuildConfig.VERSION_NAME);
         prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
@@ -183,20 +199,47 @@ public class MainActivity extends Activity {
             .show();
     }
 
-    /** Ask Android for access to <app>'s private Android/data folder (works on Android 11–12, blocked on most 13+). */
+    /**
+     * Get into <app>'s private Android/data folder. Shizuku works on every Android version;
+     * Android's own folder picker only allows it on Android 11–12.
+     */
     private void unlock() {
         if (source == null || source.pkg == null) return;
-        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
-        i.putExtra(DocumentsContract.EXTRA_INITIAL_URI, DocumentsContract.buildDocumentUri(
-            "com.android.externalstorage.documents", "primary:Android/data/" + source.pkg));
-        new AlertDialog.Builder(this)
-            .setTitle("Unlock " + source.name)
-            .setMessage("Android hides this app's private folder. On the next screen tap \"Use this folder\" and then \"Allow\".\n\n"
-                + "If your phone says it can't use this folder (most Android 13+ phones), open the file in "
-                + source.name + ", tap Share, and choose \"Save with File Rescue\" instead.")
-            .setPositiveButton("Continue", (d, w) -> startActivityForResult(i, REQ_UNLOCK))
-            .setNegativeButton("Cancel", null)
-            .show();
+        if (Shell.allowed()) { scan(); return; }
+        if (Shell.running()) {
+            try { Shizuku.requestPermission(1); } catch (Throwable ignored) { }
+            return;   // the permission listener rescans when you tap Allow
+        }
+        AlertDialog.Builder dlg = new AlertDialog.Builder(this)
+            .setTitle("Unlock hidden folders")
+            .setMessage("Android hides " + source.name + "'s downloads in a private folder. To read it automatically:\n\n"
+                + "1. Install the free app Shizuku (button below).\n"
+                + "2. Open Shizuku → \"Start via Wireless debugging\" and follow its steps (redo after each phone restart).\n"
+                + "3. Come back here and tap Scan, then Allow.\n\n"
+                + "No setup? Open the file in " + source.name + ", tap Share → \"Save with File Rescue\".")
+            .setPositiveButton("Get Shizuku", (d, w) -> openShizuku())
+            .setNegativeButton("Cancel", null);
+        if (Build.VERSION.SDK_INT <= 32) {
+            Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+            i.putExtra(DocumentsContract.EXTRA_INITIAL_URI, DocumentsContract.buildDocumentUri(
+                "com.android.externalstorage.documents", "primary:Android/data/" + source.pkg));
+            dlg.setNeutralButton("Use Android picker", (d, w) -> {
+                Toast.makeText(this, "Tap \"Use this folder\" → Allow", Toast.LENGTH_LONG).show();
+                startActivityForResult(i, REQ_UNLOCK);
+            });
+        }
+        dlg.show();
+    }
+
+    private void openShizuku() {
+        Intent open = getPackageManager().getLaunchIntentForPackage(Shell.SHIZUKU_PKG);
+        if (open != null) { startActivity(open); return; }
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=" + Shell.SHIZUKU_PKG)));
+        } catch (Exception e) {
+            startActivity(new Intent(Intent.ACTION_VIEW,
+                Uri.parse("https://play.google.com/store/apps/details?id=" + Shell.SHIZUKU_PKG)));
+        }
     }
 
     @Override
@@ -270,6 +313,7 @@ public class MainActivity extends Activity {
                     String t = prefs.getString("tree_" + s.pkg, null);
                     DocumentFile d = t == null ? null : DocumentFile.fromTreeUri(this, Uri.parse(t));
                     if (d != null && d.canRead()) walkDoc(d, s.name, types, found, seen, 0);
+                    else if (Shell.allowed()) shellWalk(new File(root, p).getAbsolutePath(), s.name, types, found, seen);
                     else if (installed(s.pkg)) blocked = true;
                     continue;
                 }
@@ -289,6 +333,11 @@ public class MainActivity extends Activity {
                 note = bl ? "\nSome of " + s.name + "'s files are in a hidden folder — tap \"Unlock hidden folder\"." : "";
                 btnUnlock.setVisibility(bl ? View.VISIBLE : View.GONE);
                 refreshList();
+                // Shizuku is on but not yet allowed for us: ask once, then the scan reruns by itself.
+                if (bl && Shell.running() && !askedShizuku) {
+                    askedShizuku = true;
+                    try { Shizuku.requestPermission(1); } catch (Throwable ignored) { }
+                }
             });
         }).start();
     }
@@ -311,13 +360,26 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void add(String name, long size, long modified, String folder, File file, Uri uri,
+    private void shellWalk(String dir, String app, Set<String> types, List<Item> out, Set<String> seen) {
+        for (String[] f : Shell.listFiles(dir)) {
+            try {
+                File path = new File(f[2]);
+                Item it = add(path.getName(), Long.parseLong(f[0]), Long.parseLong(f[1]) * 1000,
+                    path.getParentFile() == null ? "" : path.getParentFile().getName(), null, null, app, types, out, seen);
+                if (it != null) it.shellPath = f[2];
+            } catch (NumberFormatException ignored) { }
+        }
+    }
+
+    private Item add(String name, long size, long modified, String folder, File file, Uri uri,
                      String app, Set<String> types, List<Item> out, Set<String> seen) {
         String type = Saver.typeOf(name);
-        if (type == null || !types.contains(type) || size <= 0) return;
-        if (!seen.add(name + "|" + size)) return;   // same file found in two places
+        if (type == null || !types.contains(type) || size <= 0) return null;
+        if (!seen.add(name + "|" + size)) return null;   // same file found in two places
         String label = name + "\n" + Formatter.formatShortFileSize(this, size) + " · " + type + " · in " + folder;
-        out.add(new Item(name, type, label, app, size, modified, file, uri));
+        Item it = new Item(name, type, label, app, size, modified, file, uri);
+        out.add(it);
+        return it;
     }
 
     // ---------- list & selection ----------
@@ -373,7 +435,9 @@ public class MainActivity extends Activity {
                 final String progress = "Saving " + (i + 1) + "/" + sel.size() + ": " + it.name;
                 runOnUiThread(() -> tvStatus.setText(progress));
                 try {
-                    InputStream in = it.file != null ? new FileInputStream(it.file) : getContentResolver().openInputStream(it.uri);
+                    InputStream in = it.file != null ? new FileInputStream(it.file)
+                        : it.shellPath != null ? Shell.open(it.shellPath)
+                        : getContentResolver().openInputStream(it.uri);
                     if (Saver.save(this, Uri.parse(dest), it.app, it.name, in)) ok++;
                     else skip++;
                 } catch (Exception e) {
