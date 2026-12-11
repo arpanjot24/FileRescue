@@ -14,8 +14,7 @@
             android:id="@+id/toolbar"
             android:layout_width="match_parent"
             android:layout_height="?attr/actionBarSize"
-            app:title="File Rescue"
-            app:titleTextAppearance="?attr/textAppearanceTitleLarge" />
+            app:title="File Rescue" />
 
         <LinearLayout
             android:layout_width="match_parent"

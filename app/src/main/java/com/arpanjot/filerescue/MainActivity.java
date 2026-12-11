@@ -82,6 +82,9 @@ public class MainActivity extends AppCompatActivity {
         String saveName;   // set when you renamed it (or the type was detected)
         String autoName;   // name with the detected extension added
         String hint;       // extra line shown under the file
+        Opener opener;     // reads the file's bytes
+        List<Item> parts;  // for a streaming video: its pieces, in order
+        boolean locked;    // pieces are encrypted by the app, so they can't be joined into a playable video
         boolean checked;
 
         Item(String name, String type, String meta, String app, long size, long modified, File file, Uri uri) {
@@ -479,6 +482,9 @@ public class MainActivity extends AppCompatActivity {
                 DocumentFile d = DocumentFile.fromTreeUri(this, s.tree);
                 if (d != null) walkDoc(d, s.name, types, found, seen, 0);
             }
+            List<Item> grouped = groupVideoPieces(found);
+            found.clear();
+            found.addAll(grouped);
             Collections.sort(found, (x, y) -> Long.compare(y.modified, x.modified));
             final boolean bl = blocked;
             runOnUiThread(() -> {
@@ -567,8 +573,86 @@ public class MainActivity extends AppCompatActivity {
         it.saveName = fixed;
         it.autoName = fixed;
         it.hint = hint;
+        it.opener = opener;
         out.add(it);
         return it;
+    }
+
+    // ---------- streaming videos (hundreds of .ts pieces) ----------
+
+    /** Replaces the .ts pieces of each streamed video with one row that joins them when saved. */
+    private List<Item> groupVideoPieces(List<Item> found) {
+        java.util.Map<String, List<Item>> groups = new java.util.LinkedHashMap<>();
+        for (Item it : found) {
+            if (!Saver.ext(it.name).equals("ts")) continue;
+            String dir = it.file != null ? it.file.getParent()
+                : it.shellPath != null ? new File(it.shellPath).getParent() : null;
+            if (dir == null) continue;
+            String key = dir + "|" + it.name.replaceAll("\\d+\\.ts$", "");
+            List<Item> l = groups.get(key);
+            if (l == null) { l = new ArrayList<>(); groups.put(key, l); }
+            l.add(it);
+        }
+        List<Item> out = new ArrayList<>(found);
+        Set<String> usedNames = new HashSet<>();
+        for (java.util.Map.Entry<String, List<Item>> e : groups.entrySet()) {
+            List<Item> parts = e.getValue();
+            if (parts.size() < 3) continue;
+            Collections.sort(parts, (a, b) -> comparePieceNumbers(a.name, b.name));
+            out.removeAll(new HashSet<>(parts));
+            long size = 0, mod = 0;
+            for (Item p : parts) { size += p.size; mod = Math.max(mod, p.modified); }
+            String folder = new File(e.getKey().substring(0, e.getKey().indexOf('|'))).getName();
+            String name = "Video " + folder + ".ts";
+            for (int n = 2; !usedNames.add(name); n++) name = "Video " + folder + " (" + n + ").ts";
+            Item first = parts.get(0);
+            String meta = parts.size() + " pieces  ·  " + Formatter.formatShortFileSize(this, size) + "  ·  "
+                + DateUtils.formatDateTime(this, mod, DateUtils.FORMAT_SHOW_DATE | DateUtils.FORMAT_ABBREV_MONTH);
+            Item v = new Item(name, Saver.VIDEO, meta, first.app, size, mod, null, null);
+            v.parts = parts;
+            v.locked = !isPlainVideoPiece(first);
+            v.hint = v.locked
+                ? "🔒 Encrypted by the app · plays only inside it, can't be saved"
+                : "✓ One lecture · pieces are joined into one video when saved";
+            v.opener = () -> joinPieces(parts);
+            out.add(v);
+        }
+        return out;
+    }
+
+    /** Orders "…8499.ts" before "…8500.ts" (compares the trailing numbers, however long). */
+    private static int comparePieceNumbers(String a, String b) {
+        String x = a.replaceAll("^.*?(\\d+)\\.ts$", "$1"), y = b.replaceAll("^.*?(\\d+)\\.ts$", "$1");
+        if (x.length() != y.length()) return x.length() - y.length();
+        int c = x.compareTo(y);
+        return c != 0 ? c : a.compareTo(b);
+    }
+
+    /** A normal (unencrypted) video piece starts with the MPEG-TS sync byte 0x47 every 188 bytes. */
+    private static boolean isPlainVideoPiece(Item piece) {
+        byte[] b = new byte[189];
+        int n = 0;
+        try (InputStream in = piece.opener.open()) {
+            int r;
+            while (n < b.length && (r = in.read(b, n, b.length - n)) > 0) n += r;
+        } catch (Exception e) {
+            return false;
+        }
+        return n > 0 && b[0] == 0x47 && (n < 189 || b[188] == 0x47);
+    }
+
+    private static InputStream joinPieces(List<Item> parts) {
+        return new java.io.SequenceInputStream(new java.util.Enumeration<InputStream>() {
+            int i = 0;
+            public boolean hasMoreElements() { return i < parts.size(); }
+            public InputStream nextElement() {
+                try {
+                    return parts.get(i++).opener.open();
+                } catch (Exception e) {
+                    throw new RuntimeException("Couldn't read piece " + i, e);
+                }
+            }
+        });
     }
 
     // ---------- list & selection ----------
@@ -725,11 +809,13 @@ public class MainActivity extends AppCompatActivity {
     private void openItem(Item it) {
         if (it.file != null) {
             launchViewer(FileProvider.getUriForFile(this, getPackageName() + ".files", it.file), it.displayName());
-        } else if (it.shellPath == null) {
+        } else if (it.locked) {
+            Toast.makeText(this, "This video is encrypted by the app and only plays inside it", Toast.LENGTH_LONG).show();
+        } else if (it.uri != null) {
             launchViewer(it.uri, it.displayName());
         } else {
-            // Shizuku files can't be handed to other apps directly, so copy a preview into our cache first.
-            Toast.makeText(this, "Preparing preview…", Toast.LENGTH_SHORT).show();
+            // Shizuku files and joined videos can't be handed to other apps directly, so copy a preview first.
+            Toast.makeText(this, it.parts != null ? "Joining video for preview…" : "Preparing preview…", Toast.LENGTH_SHORT).show();
             new Thread(() -> {
                 try {
                     File dir = new File(getCacheDir(), "preview");
@@ -737,7 +823,7 @@ public class MainActivity extends AppCompatActivity {
                     if (old != null) for (File f : old) f.delete();
                     dir.mkdirs();
                     File copy = new File(dir, it.displayName());
-                    try (InputStream in = Shell.open(it.shellPath); OutputStream out = new FileOutputStream(copy)) {
+                    try (InputStream in = it.opener.open(); OutputStream out = new FileOutputStream(copy)) {
                         byte[] buf = new byte[64 * 1024];
                         int n;
                         while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
@@ -809,7 +895,7 @@ public class MainActivity extends AppCompatActivity {
         progressSave.setProgressCompat(0, false);
         progressSave.setVisibility(View.VISIBLE);
         new Thread(() -> {
-            int ok = 0, skip = 0, fail = 0;
+            int ok = 0, skip = 0, fail = 0, locked = 0;
             for (int i = 0; i < sel.size(); i++) {
                 Item it = sel.get(i);
                 final int done = i;
@@ -817,10 +903,9 @@ public class MainActivity extends AppCompatActivity {
                     progressSave.setProgressCompat(done, true);
                     tvStatus.setText("Saving " + (done + 1) + " of " + sel.size() + ": " + it.displayName());
                 });
+                if (it.locked) { locked++; continue; }
                 try {
-                    InputStream in = it.file != null ? new FileInputStream(it.file)
-                        : it.shellPath != null ? Shell.open(it.shellPath)
-                        : getContentResolver().openInputStream(it.uri);
+                    InputStream in = it.opener.open();
                     if (Saver.save(this, Uri.parse(dest), it.app, it.displayName(), in)) ok++;
                     else skip++;
                 } catch (Exception e) {
@@ -829,7 +914,8 @@ public class MainActivity extends AppCompatActivity {
             }
             final String msg = "Saved " + ok + (ok == 1 ? " file" : " files")
                 + (skip > 0 ? " · " + skip + " already there" : "")
-                + (fail > 0 ? " · " + fail + " failed" : "");
+                + (fail > 0 ? " · " + fail + " failed" : "")
+                + (locked > 0 ? " · " + locked + " encrypted (can't be saved)" : "");
             final boolean failed = fail > 0;
             runOnUiThread(() -> {
                 busy = false;
