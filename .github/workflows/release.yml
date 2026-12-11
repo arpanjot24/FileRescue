@@ -1,0 +1,36 @@
+name: Build and release APK
+
+# Every push to main builds a new APK and publishes it as release v<number>.
+# The app on your phone sees the higher number and offers to update.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Restore signing key
+        run: echo "${{ secrets.KEYSTORE_B64 }}" | base64 -d > app/release.keystore
+      - name: Build
+        env:
+          KS_PASS: ${{ secrets.KS_PASS }}
+        run: chmod +x gradlew && ./gradlew assembleRelease -Pvc=${{ github.run_number }}
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NOTES: ${{ github.event.head_commit.message }}
+          V: ${{ github.run_number }}
+        run: |
+          cp app/build/outputs/apk/release/app-release.apk FileRescue-v1.$V.apk
+          gh release create "v$V" "FileRescue-v1.$V.apk" --title "File Rescue v1.$V" --notes "${NOTES:-New version}"
