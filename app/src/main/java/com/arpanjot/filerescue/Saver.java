@@ -71,6 +71,16 @@ final class Saver {
         return n;
     }
 
+    /** The file name an app gives for a shared or picked file. */
+    static String displayName(Context c, Uri u) {
+        try (android.database.Cursor cur = c.getContentResolver().query(u,
+                new String[]{android.provider.OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+            if (cur != null && cur.moveToFirst() && cur.getString(0) != null) return cur.getString(0);
+        } catch (Exception ignored) { }
+        String s = u.getLastPathSegment();
+        return s == null ? "file_" + System.currentTimeMillis() : s.replaceAll(".*/", "");
+    }
+
     static String mime(String name) {
         String m = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext(name));
         return m == null ? "application/octet-stream" : m;

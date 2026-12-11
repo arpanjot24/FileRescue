@@ -70,7 +70,7 @@ public class MainActivity extends AppCompatActivity {
 
     /** Opens a found file for reading, wherever it lives. */
     interface Opener { InputStream open() throws Exception; }
-    private static final int REQ_DEST = 1, REQ_UNLOCK = 2, REQ_CUSTOM = 3;
+    private static final int REQ_DEST = 1, REQ_UNLOCK = 2, REQ_CUSTOM = 3, REQ_PDF = 4;
 
     /** One file found inside the chosen app. */
     static final class Item {
@@ -139,6 +139,7 @@ public class MainActivity extends AppCompatActivity {
         toolbar.setOnMenuItemClickListener(m -> {
             if (m.getItemId() == R.id.menu_update) Updater.check(this, true);
             else if (m.getItemId() == R.id.menu_hidden) hiddenFolderMenu();
+            else if (m.getItemId() == R.id.menu_unlock_pdf) pickPdfToUnlock();
             else if (m.getItemId() == R.id.menu_help) showHelp();
             return true;
         });
@@ -397,6 +398,10 @@ public class MainActivity extends AppCompatActivity {
         super.onActivityResult(req, res, data);
         if (res != RESULT_OK || data == null || data.getData() == null) return;
         Uri u = data.getData();
+        if (req == REQ_PDF) {
+            askPdfPassword(Saver.displayName(this, u), () -> getContentResolver().openInputStream(u));
+            return;
+        }
         int flags = Intent.FLAG_GRANT_READ_URI_PERMISSION | (req == REQ_DEST ? Intent.FLAG_GRANT_WRITE_URI_PERMISSION : 0);
         try {
             getContentResolver().takePersistableUriPermission(u, flags);
@@ -795,9 +800,11 @@ public class MainActivity extends AppCompatActivity {
         pm.getMenu().add(0, 1, 0, "Open / preview");
         pm.getMenu().add(0, 2, 1, "Rename before saving");
         pm.getMenu().add(0, 3, 2, "Save just this file");
+        if (Saver.PDF.equals(it.type)) pm.getMenu().add(0, 4, 3, "Remove password (you know it)");
         pm.setOnMenuItemClickListener(m -> {
             if (m.getItemId() == 1) openItem(it);
             else if (m.getItemId() == 2) rename(it);
+            else if (m.getItemId() == 4) askPdfPassword(it.displayName(), it.opener);
             else saveItems(Collections.singletonList(it));
             return true;
         });
@@ -878,6 +885,74 @@ public class MainActivity extends AppCompatActivity {
         et.requestFocus();
     }
 
+    // ---------- remove a PDF password you know ----------
+
+    private void pickPdfToUnlock() {
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT)
+            .addCategory(Intent.CATEGORY_OPENABLE)
+            .setType("application/pdf");
+        startActivityForResult(i, REQ_PDF);
+    }
+
+    private void askPdfPassword(String name, Opener src) {
+        String dest = prefs.getString("dest", null);
+        if (dest == null) {
+            Toast.makeText(this, "Choose the folder to save into first", Toast.LENGTH_LONG).show();
+            pickDest();
+            return;
+        }
+        View v = getLayoutInflater().inflate(R.layout.dialog_password, null);
+        TextInputEditText et = v.findViewById(R.id.etPassword);
+        AlertDialog dlg = new MaterialAlertDialogBuilder(this)
+            .setTitle("Remove password")
+            .setMessage(name + "\n\nType the password you use to open this PDF. An unlocked copy is saved to "
+                + "Unlocked/PDFs in your save folder; the original is not changed.")
+            .setView(v)
+            .setPositiveButton("Unlock", (d, w) -> {
+                String pw = et.getText() == null ? "" : et.getText().toString();
+                if (!pw.isEmpty()) unlockPdf(name, src, pw, dest);
+            })
+            .setNegativeButton("Cancel", null)
+            .create();
+        if (dlg.getWindow() != null)
+            dlg.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE);
+        dlg.show();
+        et.requestFocus();
+    }
+
+    private void unlockPdf(String name, Opener src, String password, String dest) {
+        progressScan.setVisibility(View.VISIBLE);
+        tvStatus.setText("Unlocking " + name + "…");
+        new Thread(() -> {
+            String error;
+            String outName = name.replaceAll("(?i)\\.pdf$", "") + " (unlocked).pdf";
+            File tmp = new File(getCacheDir(), "unlock.pdf");
+            try {
+                error = PdfUnlock.unlock(this, src, password, tmp);
+                if (error == null && !Saver.save(this, Uri.parse(dest), "Unlocked", outName, new FileInputStream(tmp)))
+                    error = "An unlocked copy named \"" + outName + "\" is already in Unlocked/PDFs.";
+            } catch (Throwable e) {
+                error = "Couldn't unlock this PDF: " + e.getMessage();
+            } finally {
+                tmp.delete();
+            }
+            final String err = error;
+            runOnUiThread(() -> {
+                progressScan.setVisibility(View.GONE);
+                showCount();
+                if (err == null) {
+                    Snackbar.make(findViewById(R.id.root), "Saved " + outName + " to Unlocked/PDFs", Snackbar.LENGTH_LONG).show();
+                } else {
+                    MaterialAlertDialogBuilder b = new MaterialAlertDialogBuilder(this)
+                        .setTitle("Not unlocked").setMessage(err).setNegativeButton("Close", null);
+                    if (err.startsWith("Wrong password"))
+                        b.setPositiveButton("Try again", (d, w) -> askPdfPassword(name, src));
+                    b.show();
+                }
+            });
+        }).start();
+    }
+
     // ---------- saving ----------
 
     private void saveItems(List<Item> sel) {
@@ -942,6 +1017,7 @@ public class MainActivity extends AppCompatActivity {
                 + "• Hold a file (or tap its colored badge) to open it.\n"
                 + "• ⋮ on a file → Rename before saving, or save just that one.\n"
                 + "• Hidden folder → choose, reselect or forget an app's hidden Android/data folder, or use Shizuku.\n"
+                + "• ⋮ → Remove PDF password: save an unlocked copy of a PDF whose password you know.\n"
                 + "• In any app: Share → \"Save with File Rescue\" saves the file directly.")
             .setPositiveButton("Got it", null)
             .show();

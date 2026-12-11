@@ -2,5 +2,6 @@
     xmlns:app="http://schemas.android.com/apk/res-auto">
     <item android:id="@+id/menu_update" android:title="Check for updates" app:showAsAction="never" />
     <item android:id="@+id/menu_hidden" android:title="Reselect hidden folder" app:showAsAction="never" />
+    <item android:id="@+id/menu_unlock_pdf" android:title="Remove PDF password" app:showAsAction="never" />
     <item android:id="@+id/menu_help" android:title="How it works" app:showAsAction="never" />
 </menu>
