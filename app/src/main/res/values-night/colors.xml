@@ -1,0 +1,8 @@
+<resources>
+    <color name="brand">#4CDADA</color>
+    <color name="on_brand">#003737</color>
+    <color name="brand_container">#004F4F</color>
+    <color name="on_brand_container">#9CF1F0</color>
+    <color name="secondary_container">#324B4B</color>
+    <bool name="light_bars">false</bool>
+</resources>

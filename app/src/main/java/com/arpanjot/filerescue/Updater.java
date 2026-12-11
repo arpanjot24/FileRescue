@@ -1,7 +1,7 @@
 package com.arpanjot.filerescue;
 
 import android.app.Activity;
-import android.app.AlertDialog;
+import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 import android.content.Intent;
 import android.net.Uri;
 import android.provider.Settings;
@@ -52,7 +52,7 @@ final class Updater {
                 final String notes = j.optString("body", "");
                 a.runOnUiThread(() -> {
                     if (a.isFinishing()) return;
-                    new AlertDialog.Builder(a)
+                    new MaterialAlertDialogBuilder(a)
                         .setTitle("Update available: v1." + latest)
                         .setMessage(notes.isEmpty() ? "A new version is ready." : notes)
                         .setPositiveButton("Update now", (d, w) -> download(a, url))

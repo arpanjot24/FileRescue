@@ -38,6 +38,15 @@ final class Saver {
         return null;
     }
 
+    /** Tidies a typed file name and keeps the original extension. null if nothing usable was typed. */
+    static String cleanName(String typed, String original) {
+        String n = typed.replaceAll("[\\\\/:*?\"<>|]", "_").trim();
+        if (n.isEmpty() || n.equals(".")) return null;
+        String e = ext(original);
+        if (!e.isEmpty() && !ext(n).equals(e)) n = n + "." + e;
+        return n;
+    }
+
     static String mime(String name) {
         String m = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext(name));
         return m == null ? "application/octet-stream" : m;

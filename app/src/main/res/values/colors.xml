@@ -1,0 +1,9 @@
+<resources>
+    <color name="launcher_bg">#006A6A</color>
+    <color name="brand">#006A6A</color>
+    <color name="on_brand">#FFFFFF</color>
+    <color name="brand_container">#9CF1F0</color>
+    <color name="on_brand_container">#002020</color>
+    <color name="secondary_container">#CCE8E7</color>
+    <bool name="light_bars">true</bool>
+</resources>

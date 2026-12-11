@@ -17,9 +17,10 @@
 
     <application
         android:label="File Rescue"
-        android:icon="@android:drawable/ic_menu_save"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher"
         android:requestLegacyExternalStorage="true"
-        android:theme="@android:style/Theme.Material.Light.DarkActionBar">
+        android:theme="@style/Theme.FileRescue">
 
         <activity android:name=".MainActivity" android:exported="true"
             android:windowSoftInputMode="adjustResize">
@@ -33,7 +34,7 @@
         <activity android:name=".ShareActivity" android:exported="true"
             android:label="Save with File Rescue"
             android:excludeFromRecents="true"
-            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            android:theme="@style/Theme.FileRescue.Translucent">
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
                 <action android:name="android.intent.action.SEND_MULTIPLE" />
